@@ -1,0 +1,33 @@
+# Python environment
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+
+# Git
+.git/
+.github/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+
+# Operating system
+.DS_Store
+
+# Testing and cache
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Build artifacts
+build/
+dist/
+
+# Logs
+*.log
