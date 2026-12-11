@@ -1,10 +1,12 @@
+import logging
+
 import aio_pika
 
-from src.communication.event_bus import (
-    EventBus,
-    MessageHandler
-)
+from src.communication.event_bus import EventBus, MessageHandler
 from src.communication.message import AgentMessage
+
+
+logger = logging.getLogger(__name__)
 
 
 class RabbitMQEventBus(EventBus):
@@ -14,12 +16,14 @@ class RabbitMQEventBus(EventBus):
         connection_url: str,
         exchange_name: str = "sip870.events"
     ):
+
         self.connection_url = connection_url
         self.exchange_name = exchange_name
 
         self.connection = None
         self.channel = None
         self.exchange = None
+
 
     async def connect(self) -> None:
 
@@ -35,12 +39,22 @@ class RabbitMQEventBus(EventBus):
             durable=True
         )
 
-        print("Connected to RabbitMQ successfully")
+        logger.info(
+            "Connected to RabbitMQ successfully"
+        )
+
 
     async def publish(self, message: AgentMessage) -> None:
 
         if self.exchange is None:
+
             raise RuntimeError("EventBus is not connected")
+
+        log_context = {
+            "correlation_id": str(message.correlation_id),
+            "agent": message.sender,
+            "event_type": message.event_type
+        }
 
         rabbitmq_message = aio_pika.Message(
             body=message.model_dump_json().encode("utf-8"),
@@ -52,12 +66,27 @@ class RabbitMQEventBus(EventBus):
             timestamp=message.timestamp
         )
 
-        await self.exchange.publish(
-            rabbitmq_message,
-            routing_key=message.event_type
-        )
+        try:
 
-        print(f"Event published: {message.event_type}")
+            await self.exchange.publish(
+                rabbitmq_message,
+                routing_key=message.event_type
+            )
+
+            logger.info(
+                "Event published successfully",
+                extra=log_context
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Event publication failed",
+                extra=log_context
+            )
+
+            raise
+
 
     async def subscribe(
         self,
@@ -67,6 +96,7 @@ class RabbitMQEventBus(EventBus):
     ) -> None:
 
         if self.channel is None or self.exchange is None:
+
             raise RuntimeError("EventBus is not connected")
 
         queue = await self.channel.declare_queue(
@@ -83,21 +113,62 @@ class RabbitMQEventBus(EventBus):
             incoming_message: aio_pika.IncomingMessage
         ) -> None:
 
-            async with incoming_message.process(requeue=False):
+            log_context = {
+                "correlation_id": incoming_message.correlation_id,
+                "event_type": incoming_message.type
+            }
 
-                message = AgentMessage.model_validate_json(
-                    incoming_message.body
+            try:
+
+                async with incoming_message.process(requeue=False):
+
+                    message = AgentMessage.model_validate_json(
+                        incoming_message.body
+                    )
+
+                    log_context = {
+                        "correlation_id": str(message.correlation_id),
+                        "agent": message.sender,
+                        "event_type": message.event_type
+                    }
+
+                    logger.info(
+                        "Event received from queue %s",
+                        queue_name,
+                        extra=log_context
+                    )
+
+                    await handler(message)
+
+                logger.info(
+                    "Event processed and acknowledged: %s",
+                    queue_name,
+                    extra=log_context
                 )
 
-                await handler(message)
+            except Exception:
+
+                logger.exception(
+                    "Event processing failed: %s",
+                    queue_name,
+                    extra=log_context
+                )
+
+                raise
 
         await queue.consume(on_message)
 
-        print(f"Subscribed: {queue_name} -> {routing_key}")
+        logger.info(
+            "Subscribed: %s -> %s",
+            queue_name,
+            routing_key
+        )
+
 
     async def disconnect(self) -> None:
 
         if self.connection and not self.connection.is_closed:
+
             await self.connection.close()
 
-        print("Disconnected from RabbitMQ")
+        logger.info("Disconnected from RabbitMQ")

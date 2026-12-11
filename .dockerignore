@@ -31,3 +31,6 @@ dist/
 
 # Logs
 *.log
+data/
+models/
+/src/models/gbijou-invoice-extraction-v1/
