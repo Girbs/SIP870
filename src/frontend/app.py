@@ -6,19 +6,8 @@ import streamlit as st
 from src.core.background_runtime import BackgroundRuntime
 from src.core.logging_config import configure_logging
 
-
-# --------------------------------------------------
-# Logging configuration
-# --------------------------------------------------
-
 configure_logging()
-
 logger = logging.getLogger(__name__)
-
-
-# --------------------------------------------------
-# Streamlit page configuration
-# --------------------------------------------------
 
 st.set_page_config(
     page_title="Smart Invoice Processing",
@@ -27,63 +16,29 @@ st.set_page_config(
 )
 
 
-# --------------------------------------------------
-# Application runtime
-# --------------------------------------------------
-
 @st.cache_resource
-def get_background_runtime() -> BackgroundRuntime:
+def get_background_runtime():
+    runtime = BackgroundRuntime()
+    runtime.start()
+    atexit.register(runtime.stop)
+    return runtime
 
-    background_runtime = BackgroundRuntime()
-
-    background_runtime.start()
-
-    atexit.register(background_runtime.stop)
-
-    return background_runtime
-
-
-# --------------------------------------------------
-# Page header
-# --------------------------------------------------
 
 st.title("Smart Invoice Processing")
-
-st.caption(
-    "SIP870 — Agent-Based Invoice Processing System"
-)
-
-
-# --------------------------------------------------
-# Initialize the application
-# --------------------------------------------------
+st.caption("SIP870 — Agent-Based Invoice Processing System")
 
 try:
-
     background_runtime = get_background_runtime()
-
 except Exception:
-
     logger.exception("Application initialization failed")
-
-    st.error(
-        "Unable to start the application runtime. "
-        "Please verify that RabbitMQ is running."
-    )
-
+    st.error("Unable to start the application runtime.")
     st.stop()
 
 
-# --------------------------------------------------
-# Application status
-# --------------------------------------------------
-
 col1, col2, col3 = st.columns(3)
 
-col1.metric("Module", "Reception")
-
+col1.metric("Architecture", "Modular Monolith")
 col2.metric("Environment", "Development")
-
 col3.metric(
     "Runtime",
     "Running"
@@ -94,21 +49,11 @@ col3.metric(
 
 st.divider()
 
-
-# --------------------------------------------------
-# Invoice upload
-# --------------------------------------------------
-
 st.subheader("Upload an invoice")
-
-st.write(
-    "Upload an invoice to initiate the reception process."
-)
 
 st.caption(
     "Supported formats: PDF, PNG, JPG, JPEG. "
-    "Maximum size: 10 MB. "
-    "PDF documents must contain exactly one page."
+    "Maximum size: 10 MB. Single-page PDF only."
 )
 
 uploaded_file = st.file_uploader(
@@ -117,15 +62,9 @@ uploaded_file = st.file_uploader(
     accept_multiple_files=False
 )
 
-
-# --------------------------------------------------
-# Submit invoice to Reception Agent
-# --------------------------------------------------
-
 if uploaded_file is not None:
 
     st.write("**File name:**", uploaded_file.name)
-
     st.write(
         "**File size:**",
         f"{uploaded_file.size / 1024:.2f} KB"
@@ -133,121 +72,295 @@ if uploaded_file is not None:
 
     if st.button("Process Invoice", type="primary"):
 
-        with st.spinner(
-            "Reception Agent is processing the document..."
-        ):
+        st.session_state.pop("reception_result", None)
+
+        with st.spinner("Submitting invoice..."):
 
             try:
-
                 future = background_runtime.submit_invoice(
                     file_name=uploaded_file.name,
                     file_content=uploaded_file.getvalue()
                 )
 
-                result = future.result(timeout=30)
-
-                st.session_state["reception_result"] = result
+                st.session_state["reception_result"] = (
+                    future.result(timeout=30)
+                )
 
             except TimeoutError:
-
                 st.session_state["reception_result"] = {
                     "status": "unknown",
-                    "message": (
-                        "The request timed out. "
-                        "Processing may still be running."
-                    )
+                    "message": "Submission timed out. Processing may still be running."
                 }
 
             except Exception:
-
                 logger.exception("Invoice submission failed")
 
                 st.session_state["reception_result"] = {
                     "status": "failed",
-                    "message": "Unable to process the invoice."
+                    "message": "Unable to submit invoice."
                 }
 
 
-# --------------------------------------------------
-# Display Reception Agent result
-# --------------------------------------------------
+@st.fragment(run_every=1)
+def display_execution():
 
-result = st.session_state.get("reception_result")
+    result = st.session_state.get("reception_result")
 
-if result:
+    if not result:
+        return
 
     st.divider()
+    st.subheader("Execution Timeline")
 
-    st.subheader("Reception Agent Result")
-
-    if result["status"] == "accepted":
-
-        st.success(result["message"])
-
-        st.write(
-            "**File name:**",
-            result["file_name"]
-        )
-
-        st.write("**Technical validation:** Passed")
-
-        st.write("**Temporary storage:** Completed")
-
-        st.write("**Correlation ID:**")
-
-        st.code(
-            result["correlation_id"],
-            language=None
-        )
-
-        st.write("**SHA-256 fingerprint:**")
-
-        st.code(
-            result["file_hash"],
-            language=None
-        )
-
-        st.write("**Storage key:**")
-
-        st.code(
-            result["storage_key"],
-            language=None
-        )
-
-        st.write(
-            "**Event published:**",
-            result.get("event_published", "None")
-        )
-
-        st.info(
-            "Salesforce duplicate verification is currently mocked."
-        )
-
-    elif result["status"] in ("rejected", "unknown"):
-
+    if result["status"] != "accepted":
         st.warning(result["message"])
+        return
+
+    correlation_id = result["correlation_id"]
+
+    execution = background_runtime.get_execution(
+        correlation_id
+    )
+
+    events = execution["events"] if execution else []
+
+    events_by_type = {
+        event["event_type"]: event
+        for event in events
+    }
+
+    latest_event = (
+        execution["latest_event"]["event_type"]
+        if execution and execution["latest_event"]
+        else "invoice.received"
+    )
+
+    extraction = events_by_type.get("invoice.extracted")
+
+    validation = (
+        events_by_type.get("validation.passed")
+        or events_by_type.get("validation.failed")
+        or events_by_type.get("validation.escalated")
+    )
+
+    extraction_error = events_by_type.get(
+        "extraction.failed"
+    )
+
+    validation_error = events_by_type.get(
+        "validation.error"
+    )
+
+    terminal_events = {
+        "validation.passed",
+        "validation.failed",
+        "validation.escalated",
+        "validation.error",
+        "extraction.failed",
+        "reception.failed",
+        "invoice.rejected"
+    }
+
+    completed_stages = 1
+
+    if extraction:
+        completed_stages += 1
+
+    if validation:
+        completed_stages += 1
+
+    st.progress(
+        completed_stages / 3,
+        text=f"{completed_stages} of 3 stages completed"
+    )
+
+    if latest_event == "validation.passed":
+        st.success("Processing completed — invoice validated.")
+
+    elif latest_event == "validation.failed":
+        st.warning("Processing completed — correction required.")
+
+    elif latest_event == "validation.escalated":
+        st.warning("Processing completed — manual review required.")
+
+    elif latest_event in terminal_events:
+        st.error("Processing stopped due to a failure.")
 
     else:
+        st.info("Invoice processing is in progress...")
 
-        st.error(result["message"])
 
-    with st.expander("View Reception Agent Response"):
+    # Reception Agent
 
+    with st.container(border=True):
+
+        st.markdown("#### 1. Reception Agent")
+        st.success("Completed")
+
+        st.caption(
+            "Document validation, fingerprint generation "
+            "and temporary storage."
+        )
+
+        st.caption("Duplicate verification: mocked")
+
+
+    # Extraction Agent
+
+    with st.container(border=True):
+
+        st.markdown("#### 2. Extraction Agent")
+
+        if extraction_error:
+
+            st.error("Extraction failed")
+
+            st.write(
+                extraction_error["payload"].get(
+                    "reason",
+                    "Unable to extract invoice data."
+                )
+            )
+
+        elif extraction:
+
+            st.success("Completed")
+
+            payload = extraction["payload"]
+
+            duration = payload.get(
+                "extraction_duration_seconds"
+            )
+
+            if duration is not None:
+                st.caption(f"Duration: {duration:.3f} seconds")
+
+            with st.expander("View extracted invoice JSON"):
+                st.json(
+                    payload.get("extracted_data", {})
+                )
+
+        else:
+            st.info("Waiting for extraction result...")
+
+
+    # Validation Agent
+
+    with st.container(border=True):
+
+        st.markdown("#### 3. Validation Agent")
+
+        if validation_error:
+
+            st.error("Technical validation error")
+
+            st.write(
+                validation_error["payload"].get(
+                    "reason",
+                    "Unable to complete validation."
+                )
+            )
+
+        elif validation:
+
+            payload = validation["payload"]
+
+            report = payload.get(
+                "validation_report", {}
+            )
+
+            issues = report.get("issues", [])
+
+            if report.get("status") == "passed":
+                st.success("Validation passed")
+            else:
+                st.warning("Validation failed")
+
+            col1, col2 = st.columns(2)
+
+            col1.metric("Issues detected", len(issues))
+
+            duration = payload.get(
+                "validation_duration_seconds"
+            )
+
+            col2.metric(
+                "Duration",
+                f"{duration:.2f} s"
+                if duration is not None
+                else "N/A"
+            )
+
+            if issues:
+                with st.expander(
+                    "View validation issues",
+                    expanded=True
+                ):
+                    st.dataframe(
+                        issues,
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+            with st.expander("View validation report"):
+                st.json(report)
+
+        elif extraction_error:
+            st.caption("Not executed — extraction failed.")
+
+        elif extraction:
+            st.info("Waiting for validation result...")
+
+        else:
+            st.caption("Waiting for extraction.")
+
+
+    # Future agents
+
+    with st.container(border=True):
+        st.markdown("#### 4. Correction Agent")
+        st.caption("Not implemented yet.")
+
+    with st.container(border=True):
+        st.markdown("#### 5. Integration Agent")
+        st.caption("Not implemented yet.")
+
+
+    # Event history
+
+    st.subheader("Event History")
+
+    if events:
+
+        st.dataframe(
+            [
+                {
+                    "Timestamp": event["timestamp"],
+                    "Agent": event["sender"],
+                    "Event": event["event_type"]
+                }
+                for event in events
+            ],
+            use_container_width=True,
+            hide_index=True
+        )
+
+    with st.expander("Execution details"):
+        st.write("Correlation ID")
+        st.code(correlation_id, language=None)
+        st.write("Latest event:", latest_event)
         st.json(result)
 
     if st.button("Clear Result"):
-
         st.session_state.pop("reception_result", None)
-
         st.rerun()
 
 
-# --------------------------------------------------
-# Footer
-# --------------------------------------------------
+display_execution()
 
 st.divider()
 
 st.caption(
-    "SIP870 | Modular Monolith | Event-Driven Agent Architecture"
+    "SIP870 | Modular Monolith | "
+    "Event-Driven Agent Architecture"
 )

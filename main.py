@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 async def main():
 
-    runtime, reception_agent = create_application()
+    runtime, reception_agent, supervision_service = create_application()
 
     try:
 

@@ -110,7 +110,7 @@ class InvoiceModel:
 
                 generated_ids = self.model.generate(
                     **inputs,
-                    max_new_tokens=1024,
+                    max_new_tokens=4096,
                     do_sample=False,
                     use_cache=True
                 )

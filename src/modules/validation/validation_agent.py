@@ -1,0 +1,156 @@
+import asyncio
+import logging
+import time
+
+from src.core.base_agent import BaseAgent
+from src.communication.event_bus import EventBus
+from src.communication.message import AgentMessage
+
+from src.infrastructure.storage.local_storage import LocalStorage
+
+from src.modules.extraction.extraction_service import (
+    ExtractionService
+)
+
+from src.modules.validation.validation_service import (
+    ValidationService
+)
+
+logger = logging.getLogger(__name__)
+
+
+class ValidationAgent(BaseAgent):
+
+    MAX_CORRECTION_ATTEMPTS = 3
+
+    def __init__(
+        self,
+        event_bus: EventBus,
+        validation_service: ValidationService,
+        extraction_service: ExtractionService,
+        storage: LocalStorage
+    ):
+
+        super().__init__(
+            name="validation_agent",
+            event_bus=event_bus
+        )
+
+        self.validation_service = validation_service
+        self.extraction_service = extraction_service
+        self.storage = storage
+
+    async def start(self) -> None:
+
+        await self.subscribe(
+            queue_name="sip870.validation",
+            routing_key="invoice.extracted"
+        )
+
+        logger.info("Validation Agent started")
+
+    async def handle_message(
+        self,
+        message: AgentMessage
+    ) -> None:
+
+        correlation_id = message.correlation_id
+
+        log_context = {
+            "correlation_id": str(correlation_id),
+            "agent": self.name
+        }
+
+        start_time = time.perf_counter()
+
+        logger.info(
+            "Invoice validation started",
+            extra=log_context
+        )
+
+        try:
+
+            storage_key = message.payload["storage_key"]
+
+            extracted_data = message.payload["extracted_data"]
+
+            correction_attempt = message.payload.get(
+                "correction_attempt", 0
+            )
+
+            file_content = await asyncio.to_thread(
+                self.storage.read,
+                storage_key
+            )
+
+            image = await asyncio.to_thread(
+                self.extraction_service.prepare_image,
+                storage_key,
+                file_content
+            )
+
+            report = await self.validation_service.validate_invoice(
+                image=image,
+                extracted_data=extracted_data,
+                correction_attempt=correction_attempt
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Invoice validation encountered a technical error",
+                extra=log_context
+            )
+
+            await self.publish(
+                event_type="validation.error",
+                correlation_id=correlation_id,
+                payload={
+                    **message.payload,
+                    "reason_code": "VALIDATION_ERROR",
+                    "reason": "Unable to complete invoice validation.",
+                    "retryable": False
+                }
+            )
+
+            return
+
+        duration = round(
+            time.perf_counter() - start_time,
+            3
+        )
+
+        if report.status == "passed":
+
+            event_type = "validation.passed"
+
+        elif correction_attempt >= self.MAX_CORRECTION_ATTEMPTS:
+
+            event_type = "validation.escalated"
+
+        else:
+
+            event_type = "validation.failed"
+
+        await self.publish(
+            event_type=event_type,
+            correlation_id=correlation_id,
+            payload={
+                **message.payload,
+                "validation_report": report.model_dump(
+                    mode="json"
+                ),
+                "validation_duration_seconds": duration
+            }
+        )
+
+        logger.info(
+            "Invoice validation completed: %s | Issues: %s | Duration: %.3f seconds",
+            report.status,
+            len(report.issues),
+            duration,
+            extra={
+                **log_context,
+                "event_type": event_type
+            }
+        )

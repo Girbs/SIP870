@@ -5,6 +5,7 @@ from src.communication.rabbitmq_event_bus import RabbitMQEventBus
 
 from src.infrastructure.storage.local_storage import LocalStorage
 from src.infrastructure.ai.invoice_model import InvoiceModel
+from src.infrastructure.ai.openai_client import OpenAIClient
 
 from src.modules.reception.reception_agent import ReceptionAgent
 from src.modules.reception.reception_service import ReceptionService
@@ -12,14 +13,14 @@ from src.modules.reception.reception_service import ReceptionService
 from src.modules.extraction.extraction_agent import ExtractionAgent
 from src.modules.extraction.extraction_service import ExtractionService
 
+from src.modules.validation.validation_agent import ValidationAgent
+from src.modules.validation.validation_service import ValidationService
+
 from src.modules.supervision.supervision_agent import SupervisionAgent
 from src.modules.supervision.supervision_service import SupervisionService
 
 
-def create_application() -> tuple[
-    ApplicationRuntime,
-    ReceptionAgent
-]:
+def create_application() -> tuple[ApplicationRuntime, ReceptionAgent]:
 
     # Shared infrastructure
 
@@ -31,7 +32,9 @@ def create_application() -> tuple[
 
     invoice_model = InvoiceModel()
 
-    # Reception module
+    openai_client = OpenAIClient()
+
+    # Reception Module
 
     reception_service = ReceptionService(
         max_file_size_mb=10,
@@ -44,7 +47,7 @@ def create_application() -> tuple[
         storage=storage
     )
 
-    # Extraction module
+    # Extraction Module
 
     extraction_service = ExtractionService(
         invoice_model=invoice_model,
@@ -56,7 +59,20 @@ def create_application() -> tuple[
         extraction_service=extraction_service
     )
 
-    # Supervision module
+    # Validation Module
+
+    validation_service = ValidationService(
+        openai_client=openai_client
+    )
+
+    validation_agent = ValidationAgent(
+        event_bus=event_bus,
+        validation_service=validation_service,
+        extraction_service=extraction_service,
+        storage=storage
+    )
+
+    # Supervision Module
 
     supervision_service = SupervisionService()
 
@@ -65,14 +81,15 @@ def create_application() -> tuple[
         supervision_service=supervision_service
     )
 
-    # Application runtime
+    # Application Runtime
 
     runtime = ApplicationRuntime(
         event_bus=event_bus
     )
 
     runtime.register_agent(supervision_agent)
+    runtime.register_agent(validation_agent)
     runtime.register_agent(extraction_agent)
     runtime.register_agent(reception_agent)
 
-    return runtime, reception_agent
+    return runtime, reception_agent, supervision_service

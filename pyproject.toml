@@ -7,6 +7,8 @@ requires-python = ">=3.13"
 dependencies = [
     "accelerate>=1.16.0",
     "aio-pika>=10.2.3",
+    "langsmith>=0.16.12",
+    "openai>=3.66.0",
     "pillow>=13.0.0",
     "pydantic>=2.14.4",
     "pymupdf>=2.2",

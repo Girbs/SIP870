@@ -1,0 +1,105 @@
+
+import os
+import json
+import base64
+
+from io import BytesIO
+from typing import Any
+
+from PIL import Image
+from dotenv import load_dotenv
+from openai import AsyncOpenAI
+from langsmith import traceable
+
+load_dotenv()
+
+
+class OpenAIClient:
+
+    def __init__(self):
+        self.model = os.getenv(
+            "OPENAI_MODEL",
+            "gpt-4.1-mini"
+        )
+
+        self.client = AsyncOpenAI(
+            api_key=os.environ["OPENAI_API_KEY"],
+            timeout=90.0,
+            max_retries=2
+        )
+
+    def encode_image(self, image: Image.Image) -> str:
+
+        buffer = BytesIO()
+
+        image.convert("RGB").save(
+            buffer,
+            format="PNG"
+        )
+
+        encoded = base64.b64encode(
+            buffer.getvalue()
+        ).decode("utf-8")
+
+        return f"data:image/png;base64,{encoded}"
+
+    @traceable(
+        name="OpenAI Multimodal Analysis",
+        run_type="chain",
+        process_inputs=lambda inputs: {
+            "content": "[REDACTED]"
+        },
+        process_outputs=lambda outputs: {
+            "content": "[REDACTED]"
+        }
+    )
+    async def analyze_document(
+        self,
+        image: Image.Image,
+        system_prompt: str,
+        user_prompt: str
+    ) -> dict[str, Any]:
+
+        response = await self.client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": system_prompt
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": user_prompt
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": self.encode_image(image)
+                            }
+                        }
+                    ]
+                }
+            ],
+            response_format={
+                "type": "json_object"
+            }
+        )
+
+        content = response.choices[0].message.content
+
+        if not content:
+            raise ValueError(
+                "OpenAI returned an empty response."
+            )
+
+        result = json.loads(content)
+
+        if not isinstance(result, dict):
+            raise ValueError(
+                "OpenAI response must be a JSON object."
+            )
+
+        return result

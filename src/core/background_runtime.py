@@ -33,9 +33,11 @@ class BackgroundRuntime:
 
         try:
 
-            self.runtime, self.reception_agent = (
-                create_application()
-            )
+            (
+                self.runtime,
+                self.reception_agent,
+                self.supervision_service
+            ) = create_application()
 
             self.loop.run_until_complete(
                 self.runtime.start()
@@ -100,3 +102,8 @@ class BackgroundRuntime:
             )
 
         self.thread.join(timeout=10)
+
+    def get_execution(self, correlation_id: str):
+        return self.supervision_service.get_execution(
+            correlation_id
+        )
