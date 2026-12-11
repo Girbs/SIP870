@@ -1,3 +1,35 @@
-models/
-data/
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Fine-tuned AI model
 /src/models/gbijou-invoice-extraction-v1/
+
+# Temporary invoice documents
+/data/
+
+# Testing cache
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Logs
+*.log
+logs/
+
+# macOS
+.DS_Store
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
