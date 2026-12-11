@@ -15,5 +15,6 @@ dependencies = [
     "safetensors>=0.8.0",
     "streamlit>=1.68.0",
     "torch>=2.15.0",
+    "torchvision>=0.29.2",
     "transformers==5.24.0",
 ]
