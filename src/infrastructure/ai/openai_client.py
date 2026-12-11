@@ -16,8 +16,8 @@ load_dotenv()
 
 class OpenAIClient:
 
-    def __init__(self):
-        self.model = os.getenv(
+    def __init__(self, model: str | None = None):
+        self.model = model or os.getenv(
             "OPENAI_MODEL",
             "gpt-4.1-mini"
         )

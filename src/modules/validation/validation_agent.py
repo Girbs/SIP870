@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 class ValidationAgent(BaseAgent):
 
-    MAX_CORRECTION_ATTEMPTS = 3
+    MAX_CORRECTION_ATTEMPTS = 1
 
     def __init__(
         self,
@@ -47,7 +47,12 @@ class ValidationAgent(BaseAgent):
             routing_key="invoice.extracted"
         )
 
-        logger.info("Validation Agent started")
+        await self.subscribe(
+            queue_name="sip870.validation.corrected",
+            routing_key="invoice.corrected"
+        )
+
+    logger.info("Validation Agent started")
 
     async def handle_message(
         self,
