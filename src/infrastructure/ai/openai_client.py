@@ -1,7 +1,7 @@
-
 import os
 import json
 import base64
+import time
 
 from io import BytesIO
 from typing import Any
@@ -9,7 +9,7 @@ from typing import Any
 from PIL import Image
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
-from langsmith import traceable
+from langsmith import traceable, get_current_run_tree
 
 load_dotenv()
 
@@ -17,6 +17,7 @@ load_dotenv()
 class OpenAIClient:
 
     def __init__(self, model: str | None = None):
+
         self.model = model or os.getenv(
             "OPENAI_MODEL",
             "gpt-4.1-mini"
@@ -44,8 +45,8 @@ class OpenAIClient:
         return f"data:image/png;base64,{encoded}"
 
     @traceable(
-        name="OpenAI Multimodal Analysis",
-        run_type="chain",
+        name="OpenAI - Multimodal Analysis",
+        run_type="llm",
         process_inputs=lambda inputs: {
             "content": "[REDACTED]"
         },
@@ -59,6 +60,21 @@ class OpenAIClient:
         system_prompt: str,
         user_prompt: str
     ) -> dict[str, Any]:
+
+        run = get_current_run_tree()
+
+        started = time.perf_counter()
+
+        if run:
+            run.add_metadata({
+                "ls_provider": "openai",
+                "ls_model_name": self.model,
+                "ls_model_type": "chat",
+                "image_width": image.width,
+                "image_height": image.height,
+                "system_prompt_characters": len(system_prompt),
+                "user_prompt_characters": len(user_prompt)
+            })
 
         response = await self.client.chat.completions.create(
             model=self.model,
@@ -88,6 +104,37 @@ class OpenAIClient:
             }
         )
 
+        elapsed = time.perf_counter() - started
+
+        if run:
+
+            metadata = {
+                "response_model": response.model,
+                "response_id": response.id,
+                "finish_reason": response.choices[0].finish_reason,
+                "request_seconds": round(elapsed, 3)
+            }
+
+            if response.usage:
+
+                usage = response.usage
+
+                metadata.update({
+                    "input_tokens": usage.prompt_tokens,
+                    "output_tokens": usage.completion_tokens,
+                    "total_tokens": usage.total_tokens
+                })
+
+                run.add_outputs({
+                    "usage_metadata": {
+                        "input_tokens": usage.prompt_tokens,
+                        "output_tokens": usage.completion_tokens,
+                        "total_tokens": usage.total_tokens
+                    }
+                })
+
+            run.add_metadata(metadata)
+
         content = response.choices[0].message.content
 
         if not content:
@@ -101,5 +148,33 @@ class OpenAIClient:
             raise ValueError(
                 "OpenAI response must be a JSON object."
             )
+
+        if run:
+
+            metadata = {
+                "response_characters": len(content),
+                "json_valid": True,
+                "response_fields": len(result)
+            }
+
+            issues = result.get("issues")
+
+            if isinstance(issues, list):
+
+                metadata.update({
+                    "validation_issues": len(issues),
+                    "validation_errors": sum(
+                        isinstance(issue, dict)
+                        and issue.get("severity") == "error"
+                        for issue in issues
+                    ),
+                    "validation_warnings": sum(
+                        isinstance(issue, dict)
+                        and issue.get("severity") == "warning"
+                        for issue in issues
+                    )
+                })
+
+            run.add_metadata(metadata)
 
         return result

@@ -16,6 +16,12 @@ from src.modules.validation.validation_service import (
     ValidationService
 )
 
+from src.modules.validation.escalation import (
+    build_escalation_payload,
+    build_validation_failure_payload,
+    get_correction_attempt
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -100,13 +106,85 @@ class ValidationAgent(BaseAgent):
                 correction_attempt=correction_attempt
             )
 
-        except Exception:
+        except Exception as error:
 
             logger.exception(
                 "Invoice validation encountered a technical error",
                 extra=log_context
             )
 
+            # A technical validation error is handled like a failed
+            # validation: the invoice goes to the Correction module
+            # first, never straight to a human reviewer.
+            failure_payload = None
+
+            if (
+                get_correction_attempt(message.payload)
+                < self.MAX_CORRECTION_ATTEMPTS
+            ):
+                failure_payload = build_validation_failure_payload(
+                    payload=message.payload,
+                    reason_code="VALIDATION_ERROR",
+                    reason=(
+                        "Automatic validation could not be completed. "
+                        "Verify every invoice field against the "
+                        "original document."
+                    ),
+                    error=error
+                )
+
+            if failure_payload is not None:
+
+                await self.publish(
+                    event_type="validation.failed",
+                    correlation_id=correlation_id,
+                    payload=failure_payload
+                )
+
+                logger.warning(
+                    "Invoice sent to correction "
+                    "after a validation error",
+                    extra={
+                        **log_context,
+                        "event_type": "validation.failed"
+                    }
+                )
+
+                return
+
+            # The correction has already been attempted (or is not
+            # possible): hand the invoice over to a human reviewer.
+            escalation_payload = build_escalation_payload(
+                payload=message.payload,
+                stage="validation",
+                reason_code="VALIDATION_ERROR",
+                reason=(
+                    "Automatic validation could not be completed. "
+                    "Please review the invoice manually."
+                ),
+                error=error
+            )
+
+            if escalation_payload is not None:
+
+                await self.publish(
+                    event_type="validation.escalated",
+                    correlation_id=correlation_id,
+                    payload=escalation_payload
+                )
+
+                logger.warning(
+                    "Invoice escalated to manual review "
+                    "after a validation error",
+                    extra={
+                        **log_context,
+                        "event_type": "validation.escalated"
+                    }
+                )
+
+                return
+
+            # No invoice data is available for a reviewer.
             await self.publish(
                 event_type="validation.error",
                 correlation_id=correlation_id,

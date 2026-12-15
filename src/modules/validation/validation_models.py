@@ -7,7 +7,7 @@ class ValidationIssue(BaseModel):
     code: str
     message: str
     severity: Literal["error", "warning"] = "error"
-    source: Literal["deterministic", "ai"]
+    source: Literal["deterministic", "ai", "system"]
     extracted_value: Any = None
     expected_value: Any = None
 

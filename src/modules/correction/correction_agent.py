@@ -10,6 +10,7 @@ from src.infrastructure.storage.local_storage import LocalStorage
 
 from src.modules.extraction.extraction_service import ExtractionService
 from src.modules.correction.correction_service import CorrectionService
+from src.modules.validation.escalation import build_escalation_payload
 
 logger = logging.getLogger(__name__)
 
@@ -91,13 +92,47 @@ class CorrectionAgent(BaseAgent):
                 )
             )
 
-        except Exception:
+        except Exception as error:
 
             logger.exception(
                 "Invoice correction failed",
                 extra=log_context
             )
 
+            # A failed automatic correction must not end the process:
+            # hand the invoice over to a human reviewer, together with
+            # the validation findings that could not be fixed.
+            escalation_payload = build_escalation_payload(
+                payload=message.payload,
+                stage="correction",
+                reason_code="CORRECTION_ERROR",
+                reason=(
+                    "Automatic correction could not be completed. "
+                    "Please review and correct the invoice manually."
+                ),
+                error=error
+            )
+
+            if escalation_payload is not None:
+
+                await self.publish(
+                    event_type="validation.escalated",
+                    correlation_id=correlation_id,
+                    payload=escalation_payload
+                )
+
+                logger.warning(
+                    "Invoice escalated to manual review "
+                    "after a correction error",
+                    extra={
+                        **log_context,
+                        "event_type": "validation.escalated"
+                    }
+                )
+
+                return
+
+            # No invoice data is available for a reviewer.
             await self.publish(
                 event_type="correction.failed",
                 correlation_id=correlation_id,
@@ -127,6 +162,7 @@ class CorrectionAgent(BaseAgent):
         # Remove the outdated validation result.
         payload.pop("validation_report", None)
         payload.pop("validation_duration_seconds", None)
+        payload.pop("validation_error_type", None)
 
         await self.publish(
             event_type="invoice.corrected",

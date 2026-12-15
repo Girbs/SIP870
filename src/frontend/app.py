@@ -318,6 +318,10 @@ def workspace():
     approved = find('validation.passed','invoice.manual_approved','invoice.manual_corrected')
     rejected = find('invoice.manual_rejected')
     escalated = find('validation.escalated')
+    escalation_stage = payload(escalated).get('escalation_stage')
+    escalation_reason = payload(escalated).get('escalation_reason')
+    validation_errored = bool(escalated and escalation_stage == 'validation')
+    correction_errored = bool(escalated and escalation_stage == 'correction')
     failure = find('extraction.failed','validation.error','correction.failed','reception.failed')
     integration_started = find('integration.started')
     integration_outcome = find('invoice.integrated', 'integration.failed', 'integration.unknown')
@@ -341,7 +345,9 @@ def workspace():
     done = 1 + sum(bool(e) for e in (extracted,initial,corrected,final))
     progress = 1.0 if integrated else 0.9 if approved or integration_outcome else min(done/6, 0.8)
     st.progress(progress, text='Invoice processing · '+status)
-    stages = [('Reception','✓'),('Extraction','✓' if extracted else '…'),('Validation','✓' if initial_pass else '!' if initial else '…'),('Correction','—' if initial_pass else '✓' if corrected else '…'),('Revalidation','—' if initial_pass else '✓' if final and final['event_type']=='validation.passed' else '!' if final else '…'),('Integration','✓' if integrated else 'Failed' if integration_failed else 'Unknown' if integration_unknown else 'Blocked' if rejected or failure else 'Processing' if integration_started else 'Queued' if approved else 'Pending')]
+    correction_skipped = initial_pass or bool(validation_errored and not corrected)
+    revalidation_skipped = correction_skipped or correction_errored
+    stages = [('Reception','✓'),('Extraction','✓' if extracted else '…'),('Validation','✓' if initial_pass else '!' if initial else '…'),('Correction','—' if correction_skipped else '!' if correction_errored else '✓' if corrected else '…'),('Revalidation','—' if revalidation_skipped else '✓' if final and final['event_type']=='validation.passed' else '!' if final else '…'),('Integration','✓' if integrated else 'Failed' if integration_failed else 'Unknown' if integration_unknown else 'Blocked' if rejected or failure else 'Processing' if integration_started else 'Queued' if approved else 'Pending')]
     active_stage = None
     active_description = ""
 
@@ -462,6 +468,7 @@ def workspace():
             if review and st.session_state.get('review_pending_'+cid):
                 st.info('Decision published. Waiting for supervision confirmation…')
             elif review:
+                st.warning(escalation_reason or 'Automatic validation did not pass. Manual review is required.')
                 st.caption('Human approval overrides AI findings. Edit any field, including line items, in the JSON editor.')
                 with st.form('review_form_'+cid):
                     edited = st.text_area('Editable invoice JSON', value=json.dumps(data,indent=2,ensure_ascii=False),height=280,key='review_json_'+cid)
@@ -498,7 +505,7 @@ def workspace():
                     else:
                         st.caption('Waiting for extraction.')
     with agents_tab:
-        st.dataframe([{'Agent':n,'Status':s,'Duration':d} for n,s,d in [('Reception','Accepted','—'),('Extraction','Completed' if extracted else 'Pending',duration(extracted,'extraction_duration_seconds')),('Initial validation',report(initial).get('status','Pending'),duration(initial,'validation_duration_seconds')),('Correction','Completed' if corrected else 'Skipped' if initial_pass else 'Pending',duration(corrected,'correction_duration_seconds')),('Final validation',report(final).get('status','Skipped' if initial_pass else 'Pending'),duration(final,'validation_duration_seconds')),('Integration',status if integration_outcome or approved or integration_started else 'Pending',duration(integration_outcome,'integration_duration_seconds'))]],width='stretch',hide_index=True)
+        st.dataframe([{'Agent':n,'Status':s,'Duration':d} for n,s,d in [('Reception','Accepted','—'),('Extraction','Completed' if extracted else 'Pending',duration(extracted,'extraction_duration_seconds')),('Initial validation',report(initial).get('status','Pending'),duration(initial,'validation_duration_seconds')),('Correction','Completed' if corrected else 'Failed' if correction_errored else 'Skipped' if correction_skipped else 'Pending',duration(corrected,'correction_duration_seconds')),('Final validation',report(final).get('status','Skipped' if revalidation_skipped else 'Pending'),duration(final,'validation_duration_seconds')),('Integration',status if integration_outcome or approved or integration_started else 'Pending',duration(integration_outcome,'integration_duration_seconds'))]],width='stretch',hide_index=True)
         with st.expander('Initial validation findings'):
             issues_view(initial)
             st.json(report(initial),expanded=False)
